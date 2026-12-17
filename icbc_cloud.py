@@ -234,6 +234,7 @@ def book(a, where):
 
 LOOP_MINUTES = int(E.get("LOOP_MINUTES") or "0")   # 0 = single check
 INTERVAL = int(E.get("CHECK_INTERVAL_SEC") or "120")
+LOGIN_RETRY_SEC = 15 * 60
 
 
 def one_round(locs, alerted, send_summary):
@@ -273,16 +274,24 @@ def main():
         log("Target dates have passed; nothing to do.")
         open("STOP", "w").write("dates passed")
         return
-    ok = False
-    for attempt in range(3):
-        if login():
-            ok = True
-            break
-        time.sleep(120)
-    if not ok:
-        push("ICBC watcher STOPPED: login failed", "3 logins in a row failed. Check the ICBC secrets, then re-enable the workflow.", "high")
-        open("STOP", "w").write("login failed")
-        return
+    # Never switch off over failed logins: ICBC sometimes refuses one (HTTP 403).
+    # Retry every 2 min, then every 15 min after 3 failures, and text once per run.
+    run_end = time.time() + LOOP_MINUTES * 60
+    login_fails, login_alerted = 0, False
+    while not login():
+        login_fails += 1
+        if login_fails >= 3 and not login_alerted:
+            login_alerted = True
+            push("ICBC watcher: login failing",
+                 "3 ICBC logins in a row failed. Still watching: retrying every 15 minutes. "
+                 "If this keeps up, check the ICBC secrets.", "high")
+        wait = 120 if login_fails < 3 else LOGIN_RETRY_SEC
+        if time.time() + wait > run_end:
+            log("Login still failing at end of run; the next run will keep trying.")
+            return
+        time.sleep(wait)
+    if login_alerted:
+        push("ICBC watcher: login working again", "Checks have resumed.", "default", text=False)
     logged_in_at = time.time()
     locs = locations()
     if not locs:
@@ -291,7 +300,7 @@ def main():
     fails, fail_alerted, heartbeat_day = 0, False, None
     from zoneinfo import ZoneInfo
     send_summary = (E.get("TEST_ALERT") or "").lower() == "true"
-    end = time.time() + LOOP_MINUTES * 60
+    end = run_end
     while True:
         if time.time() - logged_in_at > 25 * 60:
             if login():
