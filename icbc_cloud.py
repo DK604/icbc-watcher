@@ -75,8 +75,9 @@ def sms(text):
         log(f"SMS failed: {e}")
 
 
-def push(title, msg, priority="urgent"):
-    sms(f"{title}\n{msg}\nBook: https://onlinebusiness.icbc.com/webdeas-ui/booking")
+def push(title, msg, priority="urgent", text=True):
+    if text:
+        sms(f"{title}\n{msg}\nBook: https://onlinebusiness.icbc.com/webdeas-ui/booking")
     if not NTFY:
         return
     req = urllib.request.Request(f"https://ntfy.sh/{NTFY}", data=msg.encode(), method="POST")
@@ -123,8 +124,7 @@ def check(pid):
         "prfDaysOfWeek": "[0,1,2,3,4,5,6]", "prfPartsOfDay": "[0,1]",
         "lastName": LAST, "licenseNumber": LIC})
     if s != 200 or not isinstance(b, list):
-        log(f"  {pid}: HTTP {s} {str(b)[:150]}")
-        return [], None
+        raise RuntimeError(f"location {pid}: HTTP {s} {str(b)[:150]}")
     hits = [a for a in b if a.get("appointmentDt", {}).get("date") in TARGETS]
     earliest = min((a["appointmentDt"]["date"] for a in b if "appointmentDt" in a), default=None)
     return hits, earliest
@@ -248,6 +248,8 @@ def main():
     if not locs:
         sys.exit("No Surrey/Richmond locations found.")
     alerted = set()
+    fails, fail_alerted, heartbeat_day = 0, False, None
+    from zoneinfo import ZoneInfo
     send_summary = (E.get("TEST_ALERT") or "").lower() == "true"
     end = time.time() + LOOP_MINUTES * 60
     while True:
@@ -258,10 +260,21 @@ def main():
             if one_round(locs, alerted, send_summary):
                 open("STOP", "w").write("booked")
                 return
+            if fail_alerted:
+                push("ICBC watcher recovered", "Checks are working again.", "default", text=False)
+            fails, fail_alerted = 0, False
         except Exception as e:
-            log(f"Round failed: {e}")
-            login()
-            logged_in_at = time.time()
+            fails += 1
+            log(f"Round failed ({fails} in a row): {e}")
+            if fails >= 5 and not fail_alerted:
+                fail_alerted = True
+                push("ICBC watcher is failing", f"5 checks in a row failed. Last error: {str(e)[:150]}", "high")
+            if login():
+                logged_in_at = time.time()
+        now = dt.datetime.now(ZoneInfo("America/Vancouver"))
+        if now.hour == 9 and now.minute < 5 and heartbeat_day != now.date():
+            heartbeat_day = now.date()
+            push("ICBC watcher: still watching", "Daily check-in. No Dec 29/30 slot yet.", "low", text=False)
         send_summary = False
         if time.time() + INTERVAL > end:
             return
