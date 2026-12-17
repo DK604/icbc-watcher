@@ -156,6 +156,28 @@ def _extract_code(msg):
     return None
 
 
+ICBC_SEARCH = '(OR FROM "icbc.com" BODY "icbc.com")'  # BODY catches hand-forwarded copies
+
+
+def _arrived(m, mid):
+    """When Gmail received a message (epoch seconds), fetched on its own so the
+    INTERNALDATE is never lost behind the message body in the IMAP reply."""
+    st, data = m.fetch(mid, "(INTERNALDATE)")
+    if st != "OK" or not data or not data[0]:
+        return None
+    raw = data[0][0] if isinstance(data[0], tuple) else data[0]
+    t = imaplib.Internaldate2tuple(raw)
+    return time.mktime(t) if t else None
+
+
+def _message(m, mid):
+    st, data = m.fetch(mid, "(RFC822)")
+    for part in data or []:
+        if st == "OK" and isinstance(part, tuple):
+            return email.message_from_bytes(part[1])
+    return None
+
+
 def read_otp(not_before):
     """Newest ICBC code that arrived in the mailbox after not_before.
     Works for auto-forwarded mail: matches on ICBC anywhere in the message,
@@ -167,17 +189,15 @@ def read_otp(not_before):
             if m.select(box, readonly=True)[0] != "OK":
                 continue
             since = time.strftime("%d-%b-%Y", time.gmtime(not_before - 86400))
-            st, ids = m.search(None, f'(SINCE {since} OR FROM "icbc.com" TEXT "icbc")')
+            st, ids = m.search(None, f'(SINCE {since} {ICBC_SEARCH})')
             if st != "OK":
                 continue
             for mid in reversed(ids[0].split()[-15:]):
-                st, data = m.fetch(mid, "(INTERNALDATE RFC822)")
-                if st != "OK" or not data or not isinstance(data[0], tuple):
-                    continue
-                arrived = imaplib.Internaldate2tuple(data[0][0])
-                if arrived and time.mktime(arrived) < not_before - 60:
-                    continue
-                code = _extract_code(email.message_from_bytes(data[0][1]))
+                arrived = _arrived(m, mid)
+                if arrived is None or arrived < not_before - 60:
+                    continue  # unknown or older than this booking attempt
+                msg = _message(m, mid)
+                code = _extract_code(msg) if msg else None
                 if code:
                     return code
     finally:
@@ -285,17 +305,15 @@ def gmail_check():
     try:
         if m.select('"[Gmail]/All Mail"', readonly=True)[0] == "OK":
             since = time.strftime("%d-%b-%Y", time.gmtime(time.time() - 30 * 86400))
-            st, ids = m.search(None, f'(SINCE {since} OR FROM "icbc.com" TEXT "icbc")')
+            st, ids = m.search(None, f'(SINCE {since} {ICBC_SEARCH})')
             mids = ids[0].split() if st == "OK" else []
             found = len(mids)
             for mid in reversed(mids[-5:]):
-                st, data = m.fetch(mid, "(INTERNALDATE RFC822)")
-                if st != "OK" or not data or not isinstance(data[0], tuple):
-                    continue
-                arrived = imaplib.Internaldate2tuple(data[0][0])
+                arrived = _arrived(m, mid)
                 if arrived and newest is None:
-                    newest = time.strftime("%b %d %H:%M UTC", time.gmtime(time.mktime(arrived)))
-                if _extract_code(email.message_from_bytes(data[0][1])):
+                    newest = time.strftime("%b %d %H:%M UTC", time.gmtime(arrived))
+                msg = _message(m, mid)
+                if msg and _extract_code(msg):
                     has_code = True
                     break
     finally:
