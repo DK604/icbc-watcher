@@ -1,0 +1,215 @@
+#!/usr/bin/env python3
+"""
+ICBC road test watcher - cloud version (runs on GitHub Actions, no Mac needed).
+
+One run = one check of every Surrey + Richmond location for the target dates.
+GitHub's scheduler runs it every ~10 minutes.
+
+Settings come from GitHub repository secrets / variables (never from code):
+  ICBC_LAST_NAME, ICBC_LICENCE, ICBC_KEYWORD     (secrets, required)
+  NTFY_TOPIC                                      (secret, required: phone push channel)
+  EXAM_CLASS        5 or 7 (variable, default 5)
+  TARGET_DATES      comma list (variable, default 2026-12-29,2026-12-30)
+  AUTO_BOOK         "true" to book automatically (variable, default off)
+  GMAIL_ADDRESS, GMAIL_APP_PASSWORD   (secrets, only for AUTO_BOOK: reads ICBC's
+                    emailed 6-digit code; must be the email on your ICBC profile)
+"""
+import datetime as dt, email, email.utils, imaplib, json, os, re, sys, time
+import urllib.error, urllib.request
+
+BASE = "https://onlinebusiness.icbc.com/deas-api/v1"
+UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+      "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+SEARCH_POINTS = [(49.1913, -122.8490), (49.1666, -123.1336)]  # Surrey, Richmond
+CITIES = {"surrey", "richmond"}
+
+E = os.environ
+LAST, LIC, KEY = E.get("ICBC_LAST_NAME", ""), E.get("ICBC_LICENCE", ""), E.get("ICBC_KEYWORD", "")
+NTFY = E.get("NTFY_TOPIC", "")
+EXAM = f'{(E.get("EXAM_CLASS") or "5").strip()}-R-1'
+TARGETS = {d.strip() for d in (E.get("TARGET_DATES") or "2026-12-29,2026-12-30").split(",") if d.strip()}
+AUTO = (E.get("AUTO_BOOK") or "").strip().lower() == "true"
+GMAIL, GPASS = E.get("GMAIL_ADDRESS", ""), E.get("GMAIL_APP_PASSWORD", "")
+
+token, drvr_id = None, None
+
+
+def log(m):
+    print(f"[{dt.datetime.utcnow():%H:%M:%S}Z] {m}", flush=True)
+
+
+def http(method, path, body, auth=True):
+    req = urllib.request.Request(BASE + path, data=json.dumps(body).encode(), method=method)
+    req.add_header("Content-Type", "application/json")
+    req.add_header("User-Agent", UA)
+    if auth and token:
+        req.add_header("Authorization", token)
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            raw = r.read().decode() or "null"
+            try:
+                return r.status, r.headers, json.loads(raw)
+            except json.JSONDecodeError:
+                return r.status, r.headers, raw
+    except urllib.error.HTTPError as e:
+        return e.code, e.headers, e.read().decode(errors="replace")
+
+
+def push(title, msg, priority="urgent"):
+    if not NTFY:
+        return
+    req = urllib.request.Request(f"https://ntfy.sh/{NTFY}", data=msg.encode(), method="POST")
+    req.add_header("Title", title)
+    req.add_header("Priority", priority)
+    req.add_header("Click", "https://onlinebusiness.icbc.com/webdeas-ui/booking")
+    try:
+        urllib.request.urlopen(req, timeout=15).read()
+    except Exception as e:
+        log(f"push failed: {e}")
+
+
+def login():
+    global token, drvr_id
+    s, h, b = http("PUT", "/webLogin/webLogin",
+                   {"drvrLastName": LAST, "licenceNumber": LIC, "keyword": KEY}, auth=False)
+    token = h.get("Authorization") if h else None
+    if s != 200 or not token:
+        log(f"Login failed: HTTP {s} {str(b)[:200]}")
+        return False
+    drvr_id = b.get("drvrId") if isinstance(b, dict) else None
+    return True
+
+
+def locations():
+    found = {}
+    for lat, lng in SEARCH_POINTS:
+        s, _, b = http("PUT", "/web/getNearestPos",
+                       {"lng": lng, "lat": lat, "examType": EXAM, "startDate": dt.date.today().isoformat()})
+        if s != 200 or not isinstance(b, list):
+            log(f"Location lookup failed: HTTP {s} {str(b)[:200]}")
+            continue
+        for item in b:
+            p = item.get("pos", item)
+            if (p.get("city") or "").strip().lower() in CITIES:
+                found[p["posId"]] = p.get("agency") or p.get("address") or str(p["posId"])
+    return found
+
+
+def check(pid):
+    start = max(dt.date.today() + dt.timedelta(days=1), dt.date.fromisoformat(min(TARGETS)))
+    s, _, b = http("POST", "/web/getAvailableAppointments", {
+        "aPosID": pid, "examType": EXAM, "examDate": start.isoformat(), "ignoreReserveTime": False,
+        "prfDaysOfWeek": "[0,1,2,3,4,5,6]", "prfPartsOfDay": "[0,1]",
+        "lastName": LAST, "licenseNumber": LIC})
+    if s != 200 or not isinstance(b, list):
+        log(f"  {pid}: HTTP {s} {str(b)[:150]}")
+        return [], None
+    hits = [a for a in b if a.get("appointmentDt", {}).get("date") in TARGETS]
+    earliest = min((a["appointmentDt"]["date"] for a in b if "appointmentDt" in a), default=None)
+    return hits, earliest
+
+
+def read_otp(not_before):
+    m = imaplib.IMAP4_SSL("imap.gmail.com")
+    try:
+        m.login(GMAIL, GPASS)
+        m.select("inbox")
+        st, ids = m.search(None, '(FROM "roadtests-donotreply@icbc.com")')
+        if st != "OK" or not ids[0].split():
+            return None
+        st, data = m.fetch(ids[0].split()[-1], "(RFC822)")
+        msg = email.message_from_bytes(data[0][1])
+        sent = email.utils.parsedate_to_datetime(msg.get("Date", ""))
+        if sent and sent.timestamp() < not_before - 30:
+            return None  # old email from an earlier attempt
+        for part in msg.walk():
+            if part.get_content_type() in ("text/html", "text/plain"):
+                txt = part.get_payload(decode=True).decode(errors="replace")
+                mm = re.search(r"<h2[^>]*>(\d{6})</h2>", txt) or re.search(r"\b(\d{6})\b", txt)
+                if mm:
+                    return mm.group(1)
+    finally:
+        try:
+            m.logout()
+        except Exception:
+            pass
+    return None
+
+
+def book(a, where):
+    when = f'{a["appointmentDt"]["date"]} {a.get("startTm", "")}'
+    http("PUT", "/web/lock", {"appointmentDt": {}, "dlExam": {}, "drvrDriver": {"drvrId": drvr_id}, "drscDrvSchl": {}})
+    time.sleep(3)
+    s, _, b = http("PUT", "/web/lock", {
+        "appointmentDt": a["appointmentDt"], "dlExam": a["dlExam"], "drvrDriver": {"drvrId": drvr_id},
+        "drscDrvSchl": {}, "instructorDlNum": None,
+        "bookedTs": dt.datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
+        "startTm": a["startTm"], "endTm": a["endTm"], "posId": a["posId"],
+        "resourceId": a["resourceId"], "signature": a["signature"]})
+    ts = b.get("bookedTs") if isinstance(b, dict) else None
+    if not ts:
+        log(f"Lock failed: HTTP {s} {str(b)[:200]}")
+        return False
+    asked = time.time()
+    s, _, b = http("POST", "/web/sendOTP", {"bookedTs": ts, "drvrID": drvr_id, "method": "E"})
+    if not (isinstance(b, dict) and b.get("code") == "success"):
+        log(f"sendOTP failed: HTTP {s} {str(b)[:200]}")
+        return False
+    code = None
+    for _ in range(18):  # up to 3 min
+        time.sleep(10)
+        try:
+            code = read_otp(asked)
+        except Exception as e:
+            log(f"Gmail read failed: {e}")
+        if code:
+            break
+    if not code:
+        log("No code arrived in Gmail.")
+        return False
+    s, _, b = http("PUT", "/web/verifyOTP", {"bookedTs": ts, "drvrID": drvr_id, "code": code})
+    if not (isinstance(b, dict) and b.get("status") == "VERIFIED"):
+        log(f"verifyOTP failed: HTTP {s} {str(b)[:200]}")
+        return False
+    s, _, b = http("PUT", "/web/book", {"userId": f"WEBD:{drvr_id}", "appointment": {"drvrDriver": {"drvrId": drvr_id}}})
+    if isinstance(b, dict) and b.get("code") == "success":
+        push("ICBC road test BOOKED", f"{when} at {where}. Check your email for ICBC's confirmation.")
+        log(f"BOOKED {when} at {where}")
+        return True
+    log(f"book failed: HTTP {s} {str(b)[:300]}")
+    return False
+
+
+def main():
+    if not (LAST and LIC and KEY):
+        sys.exit("Missing ICBC_LAST_NAME / ICBC_LICENCE / ICBC_KEYWORD secrets.")
+    if dt.date.today().isoformat() >= max(TARGETS):
+        log("Target dates have passed; nothing to do.")
+        return
+    if not login():
+        push("ICBC watcher: login failed", "Check the ICBC secrets in GitHub.", "high")
+        sys.exit(1)
+    locs = locations()
+    if not locs:
+        sys.exit("No Surrey/Richmond locations found.")
+    found = []
+    for pid, name in locs.items():
+        hits, earliest = check(pid)
+        log(f"{name} [{pid}]: {len(hits)} on target dates (earliest open {earliest})")
+        found += [(a, name) for a in hits]
+        time.sleep(1.5)
+    if not found:
+        return
+    found.sort(key=lambda x: (x[0]["appointmentDt"]["date"], x[0].get("startTm", "")))
+    lines = "\n".join(f'{a["appointmentDt"]["date"]} {a.get("startTm","")} - {n}' for a, n in found[:8])
+    if AUTO and GMAIL and GPASS:
+        for a, n in found[:3]:
+            if book(a, n):
+                return
+        push("ICBC opening (auto-book failed)", lines + "\nBook it manually now.")
+    else:
+        push("ICBC road test opening!", lines + "\nTap to open ICBC booking.")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,26 @@
+name: ICBC watch
+on:
+  schedule:
+    - cron: "*/12 * * * *"
+  workflow_dispatch:
+concurrency:
+  group: icbc-watch
+  cancel-in-progress: false
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check ICBC
+        env:
+          ICBC_LAST_NAME: ${{ secrets.ICBC_LAST_NAME }}
+          ICBC_LICENCE: ${{ secrets.ICBC_LICENCE }}
+          ICBC_KEYWORD: ${{ secrets.ICBC_KEYWORD }}
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          GMAIL_ADDRESS: ${{ secrets.GMAIL_ADDRESS }}
+          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+          EXAM_CLASS: ${{ vars.EXAM_CLASS }}
+          TARGET_DATES: ${{ vars.TARGET_DATES }}
+          AUTO_BOOK: ${{ vars.AUTO_BOOK }}
+        run: python3 icbc_cloud.py
