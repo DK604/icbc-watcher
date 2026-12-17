@@ -40,6 +40,7 @@ jobs:
           CHECK_INTERVAL_SEC: "120"
         run: python3 icbc_cloud.py
       - name: Restart the loop
+        if: ${{ !cancelled() }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -48,4 +49,5 @@ jobs:
             gh workflow disable watch.yml --repo "$GITHUB_REPOSITORY"
             exit 0
           fi
+          if [ "${{ job.status }}" != "success" ]; then echo "Previous loop crashed; restarting in 60s"; sleep 60; fi
           gh workflow run watch.yml --repo "$GITHUB_REPOSITORY" --ref main -f test_alert=false

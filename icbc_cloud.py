@@ -56,6 +56,8 @@ def http(method, path, body, auth=True):
                 return r.status, r.headers, raw
     except urllib.error.HTTPError as e:
         return e.code, e.headers, e.read().decode(errors="replace")
+    except Exception as e:  # timeouts, DNS, connection resets
+        return 0, None, f"network error: {e}"
 
 
 SMS_CAP = 5          # hard cap on texts per run (a run lasts ~5.5 h)
@@ -307,8 +309,11 @@ def main():
             if fails >= 5 and not fail_alerted:
                 fail_alerted = True
                 push("ICBC watcher is failing", f"5 checks in a row failed. Last error: {str(e)[:150]}", "high")
-            if login():
-                logged_in_at = time.time()
+            try:
+                if login():
+                    logged_in_at = time.time()
+            except Exception as e2:
+                log(f"Re-login failed: {e2}")
         now = dt.datetime.now(ZoneInfo("America/Vancouver"))
         if now.hour == 9 and now.minute < 5 and heartbeat_day != now.date():
             heartbeat_day = now.date()
