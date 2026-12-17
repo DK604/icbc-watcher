@@ -35,7 +35,7 @@ token, drvr_id = None, None
 
 
 def log(m):
-    print(f"[{dt.datetime.utcnow():%H:%M:%S}Z] {m}", flush=True)
+    print(f"[{dt.datetime.now(dt.timezone.utc):%H:%M:%S}Z] {m}", flush=True)
 
 
 def http(method, path, body, auth=True):
@@ -192,12 +192,15 @@ def main():
     locs = locations()
     if not locs:
         sys.exit("No Surrey/Richmond locations found.")
-    found = []
+    found, summary = [], []
     for pid, name in locs.items():
         hits, earliest = check(pid)
         log(f"{name} [{pid}]: {len(hits)} on target dates (earliest open {earliest})")
+        summary.append(f"{name.split(' (')[0]}: earliest {earliest}")
         found += [(a, name) for a in hits]
         time.sleep(1.5)
+    if E.get("GITHUB_EVENT_NAME") == "workflow_dispatch":
+        push("ICBC watcher is working", "\n".join(summary), "default")
     if not found:
         return
     found.sort(key=lambda x: (x[0]["appointmentDt"]["date"], x[0].get("startTm", "")))
