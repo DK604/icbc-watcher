@@ -86,7 +86,12 @@ def sms(text):
         log(f"SMS failed: {e}")
 
 
-def push(title, msg, priority="urgent", text=True):
+def push(title, msg, priority="urgent", text=True, important=False):
+    # Dave wants no alerts until something is booked: only booking results
+    # (BOOKED / auto-book FAILED), a manual test and the Gmail check go out.
+    if not important:
+        log(f"Alert muted: {title}")
+        return
     if text:
         sms(f"{title}\n{msg}\nBook: https://onlinebusiness.icbc.com/webdeas-ui/booking")
     if not NTFY:
@@ -245,7 +250,7 @@ def book(a, where):
         return False
     s, _, b = http("PUT", "/web/book", {"userId": f"WEBD:{drvr_id}", "appointment": {"drvrDriver": {"drvrId": drvr_id}}})
     if isinstance(b, dict) and b.get("code") == "success":
-        push("ICBC road test BOOKED", f"{when} at {where}. Check your email for ICBC's confirmation.")
+        push("ICBC road test BOOKED", f"{when} at {where}. Check your email for ICBC's confirmation.", important=True)
         log(f"BOOKED {when} at {where}")
         return True
     log(f"book failed: HTTP {s} {str(b)[:300]}")
@@ -266,7 +271,7 @@ def one_round(locs, alerted, send_summary):
         found += [(a, name) for a in hits]
         time.sleep(1.5)
     if send_summary:
-        push("ICBC watcher is working", "\n".join(summary), "urgent")
+        push("ICBC watcher is working", "\n".join(summary), "urgent", important=True)
     new = [(a, n) for a, n in found
            if (a.get("posId"), a["appointmentDt"]["date"], a.get("startTm")) not in alerted]
     if not new:
@@ -280,9 +285,9 @@ def one_round(locs, alerted, send_summary):
         for a, n in new[:3]:
             if book(a, n):
                 return True
-        push("ICBC auto-book FAILED", "Book it manually now:\n" + lines)
+        push("ICBC auto-book FAILED", "Book it manually now:\n" + lines, important=True)
     else:
-        push("ICBC road test opening!", lines + "\nTap to open ICBC booking.")
+        push("ICBC road test opening!", lines + "\nTap to open ICBC booking.", important=True)
     return False
 
 
@@ -290,7 +295,7 @@ def gmail_check():
     """Read-only test: sign in to the alerts Gmail and look for forwarded ICBC mail.
     Touches nothing at ICBC. Never prints a code."""
     if not (GMAIL and GPASS):
-        push("Gmail check FAILED", "GMAIL_ADDRESS or GMAIL_APP_PASSWORD secret is missing.", "high")
+        push("Gmail check FAILED", "GMAIL_ADDRESS or GMAIL_APP_PASSWORD secret is missing.", "high", important=True)
         sys.exit(1)
     try:
         m = imaplib.IMAP4_SSL("imap.gmail.com")
@@ -298,7 +303,7 @@ def gmail_check():
     except Exception as e:
         log(f"Gmail sign-in failed: {e}")
         push("Gmail check FAILED", "Couldn't sign in to the alerts Gmail. Check the app password "
-             "in GMAIL_APP_PASSWORD (16 letters, no spaces) and that IMAP is on.", "high")
+             "in GMAIL_APP_PASSWORD (16 letters, no spaces) and that IMAP is on.", "high", important=True)
         sys.exit(1)
     log("Gmail sign-in OK")
     found, newest, has_code = 0, None, False
@@ -327,7 +332,7 @@ def gmail_check():
             "A 6-digit code in it is readable." if has_code else "No 6-digit code in the newest ones.")
     else:
         detail = "No ICBC emails there yet, which is expected until ICBC sends one."
-    push("Gmail check passed", "The watcher can sign in to the alerts Gmail. " + detail, "default")
+    push("Gmail check passed", "The watcher can sign in to the alerts Gmail. " + detail, "default", important=True)
 
 
 def main():
