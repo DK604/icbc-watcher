@@ -75,7 +75,30 @@ def sms(text):
         log(f"SMS failed: {e}")
 
 
-def push(title, msg, priority="urgent", text=True):
+def voice_call(spoken):
+    if not (TW_SID and TW_TOKEN and TW_FROM and TW_TO):
+        return
+    from xml.sax.saxutils import escape
+    say = escape(spoken)
+    twiml = (f'<Response><Say voice="alice">{say}</Say><Pause length="1"/>'
+             f'<Say voice="alice">Again. {say}</Say></Response>')
+    req = urllib.request.Request(
+        f"https://api.twilio.com/2010-04-01/Accounts/{TW_SID}/Calls.json",
+        data=urllib.parse.urlencode({"From": TW_FROM, "To": TW_TO, "Twiml": twiml}).encode(),
+        method="POST")
+    req.add_header("Authorization", "Basic " + base64.b64encode(f"{TW_SID}:{TW_TOKEN}".encode()).decode())
+    try:
+        urllib.request.urlopen(req, timeout=20).read()
+        log("Call placed")
+    except urllib.error.HTTPError as e:
+        log(f"Call failed: HTTP {e.code} {e.read().decode(errors='replace')[:200]}")
+    except Exception as e:
+        log(f"Call failed: {e}")
+
+
+def push(title, msg, priority="urgent", text=True, call=False):
+    if call:
+        voice_call(f"{title}. {msg}".replace("\n", ". "))
     if text:
         sms(f"{title}\n{msg}\nBook: https://onlinebusiness.icbc.com/webdeas-ui/booking")
     if not NTFY:
@@ -214,7 +237,7 @@ def one_round(locs, alerted, send_summary):
         found += [(a, name) for a in hits]
         time.sleep(1.5)
     if send_summary:
-        push("ICBC watcher is working", "\n".join(summary), "default")
+        push("ICBC watcher is working", "\n".join(summary), "urgent", call=True)
     new = [(a, n) for a, n in found
            if (a.get("posId"), a["appointmentDt"]["date"], a.get("startTm")) not in alerted]
     if not new:
@@ -227,9 +250,9 @@ def one_round(locs, alerted, send_summary):
         for a, n in new[:3]:
             if book(a, n):
                 return True
-        push("ICBC opening (auto-book failed)", lines + "\nBook it manually now.")
+        push("ICBC opening (auto-book failed)", lines + "\nBook it manually now.", call=True)
     else:
-        push("ICBC road test opening!", lines + "\nTap to open ICBC booking.")
+        push("ICBC road test opening!", lines + "\nTap to open ICBC booking.", call=True)
     return False
 
 
