@@ -14,7 +14,7 @@ Settings come from GitHub repository secrets / variables (never from code):
   GMAIL_ADDRESS, GMAIL_APP_PASSWORD   (secrets, only for AUTO_BOOK: reads ICBC's
                     emailed 6-digit code; must be the email on your ICBC profile)
 """
-import base64, urllib.parse
+import base64, random, urllib.parse
 import datetime as dt, email, email.utils, imaplib, json, os, re, sys, time
 import urllib.error, urllib.request
 
@@ -201,18 +201,11 @@ def book(a, where):
     return False
 
 
-def main():
-    if not (LAST and LIC and KEY):
-        sys.exit("Missing ICBC_LAST_NAME / ICBC_LICENCE / ICBC_KEYWORD secrets.")
-    if dt.date.today().isoformat() >= max(TARGETS):
-        log("Target dates have passed; nothing to do.")
-        return
-    if not login():
-        push("ICBC watcher: login failed", "Check the ICBC secrets in GitHub.", "high")
-        sys.exit(1)
-    locs = locations()
-    if not locs:
-        sys.exit("No Surrey/Richmond locations found.")
+LOOP_MINUTES = int(E.get("LOOP_MINUTES") or "0")   # 0 = single check
+INTERVAL = int(E.get("CHECK_INTERVAL_SEC") or "120")
+
+
+def one_round(locs, alerted, send_summary):
     found, summary = [], []
     for pid, name in locs.items():
         hits, earliest = check(pid)
@@ -220,19 +213,59 @@ def main():
         summary.append(f"{name.split(' (')[0]}: earliest {earliest}")
         found += [(a, name) for a in hits]
         time.sleep(1.5)
-    if E.get("GITHUB_EVENT_NAME") == "workflow_dispatch":
+    if send_summary:
         push("ICBC watcher is working", "\n".join(summary), "default")
-    if not found:
-        return
-    found.sort(key=lambda x: (x[0]["appointmentDt"]["date"], x[0].get("startTm", "")))
-    lines = "\n".join(f'{a["appointmentDt"]["date"]} {a.get("startTm","")} - {n}' for a, n in found[:8])
+    new = [(a, n) for a, n in found
+           if (a.get("posId"), a["appointmentDt"]["date"], a.get("startTm")) not in alerted]
+    if not new:
+        return False
+    for a, n in new:
+        alerted.add((a.get("posId"), a["appointmentDt"]["date"], a.get("startTm")))
+    new.sort(key=lambda x: (x[0]["appointmentDt"]["date"], x[0].get("startTm", "")))
+    lines = "\n".join(f'{a["appointmentDt"]["date"]} {a.get("startTm","")} - {n}' for a, n in new[:8])
     if AUTO and GMAIL and GPASS:
-        for a, n in found[:3]:
+        for a, n in new[:3]:
             if book(a, n):
-                return
+                return True
         push("ICBC opening (auto-book failed)", lines + "\nBook it manually now.")
     else:
         push("ICBC road test opening!", lines + "\nTap to open ICBC booking.")
+    return False
+
+
+def main():
+    if not (LAST and LIC and KEY):
+        sys.exit("Missing ICBC_LAST_NAME / ICBC_LICENCE / ICBC_KEYWORD secrets.")
+    if dt.date.today().isoformat() >= max(TARGETS):
+        log("Target dates have passed; nothing to do.")
+        open("STOP", "w").write("dates passed")
+        return
+    if not login():
+        push("ICBC watcher: login failed", "Check the ICBC secrets in GitHub.", "high")
+        sys.exit(1)
+    logged_in_at = time.time()
+    locs = locations()
+    if not locs:
+        sys.exit("No Surrey/Richmond locations found.")
+    alerted = set()
+    send_summary = (E.get("TEST_ALERT") or "").lower() == "true"
+    end = time.time() + LOOP_MINUTES * 60
+    while True:
+        if time.time() - logged_in_at > 25 * 60:
+            if login():
+                logged_in_at = time.time()
+        try:
+            if one_round(locs, alerted, send_summary):
+                open("STOP", "w").write("booked")
+                return
+        except Exception as e:
+            log(f"Round failed: {e}")
+            login()
+            logged_in_at = time.time()
+        send_summary = False
+        if time.time() + INTERVAL > end:
+            return
+        time.sleep(INTERVAL + random.uniform(0, 20))
 
 
 if __name__ == "__main__":

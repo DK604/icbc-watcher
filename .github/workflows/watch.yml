@@ -1,18 +1,26 @@
 name: ICBC watch
 on:
   schedule:
-    - cron: "*/12 * * * *"
+    - cron: "17 * * * *"   # backup: restarts the loop if the chain ever breaks
   workflow_dispatch:
+    inputs:
+      test_alert:
+        description: "Send a 'watcher is working' push + text on start"
+        type: boolean
+        default: true
+permissions:
+  actions: write
+  contents: read
 concurrency:
   group: icbc-watch
   cancel-in-progress: false
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 355
     steps:
       - uses: actions/checkout@v4
-      - name: Check ICBC
+      - name: Watch ICBC (loops ~5.5 hours, checks every ~2 min)
         env:
           ICBC_LAST_NAME: ${{ secrets.ICBC_LAST_NAME }}
           ICBC_LICENCE: ${{ secrets.ICBC_LICENCE }}
@@ -27,4 +35,13 @@ jobs:
           EXAM_CLASS: ${{ vars.EXAM_CLASS }}
           TARGET_DATES: ${{ vars.TARGET_DATES }}
           AUTO_BOOK: ${{ vars.AUTO_BOOK }}
+          TEST_ALERT: ${{ github.event_name == 'workflow_dispatch' && inputs.test_alert }}
+          LOOP_MINUTES: "330"
+          CHECK_INTERVAL_SEC: "120"
         run: python3 icbc_cloud.py
+      - name: Restart the loop
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ -f STOP ]; then echo "Stopping: $(cat STOP)"; exit 0; fi
+          gh workflow run watch.yml --repo "$GITHUB_REPOSITORY" --ref main -f test_alert=false
