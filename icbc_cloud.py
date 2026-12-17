@@ -31,8 +31,8 @@ EXAM = f'{(E.get("EXAM_CLASS") or "5").strip()}-R-1'
 TARGETS = {d.strip() for d in (E.get("TARGET_DATES") or "2026-12-29,2026-12-30").split(",") if d.strip()}
 AUTO = (E.get("AUTO_BOOK") or "").strip().lower() == "true"
 GMAIL, GPASS = E.get("GMAIL_ADDRESS", ""), E.get("GMAIL_APP_PASSWORD", "")
-TW_SID, TW_TOKEN = E.get("TWILIO_ACCOUNT_SID", ""), E.get("TWILIO_AUTH_TOKEN", "")
-TW_FROM, TW_TO = E.get("TWILIO_FROM", ""), E.get("ALERT_PHONE", "")
+TW_SID, TW_TOKEN = E.get("TWILIO_ACCOUNT_SID", "").strip(), E.get("TWILIO_AUTH_TOKEN", "").strip()
+TW_FROM, TW_TO = E.get("TWILIO_FROM", "").strip(), E.get("ALERT_PHONE", "").strip()
 
 token, drvr_id = None, None
 
