@@ -139,25 +139,45 @@ def check(pid):
     return hits, earliest
 
 
+def _extract_code(msg):
+    for part in msg.walk():
+        if part.get_content_type() not in ("text/html", "text/plain"):
+            continue
+        payload = part.get_payload(decode=True)
+        if not payload:
+            continue
+        txt = payload.decode(errors="replace")
+        mm = (re.search(r"<h2[^>]*>\s*(\d{6})\s*</h2>", txt)
+              or re.search(r"code[^0-9]{0,120}?(\d{6})\b", txt, re.I | re.S))
+        if mm:
+            return mm.group(1)
+    return None
+
+
 def read_otp(not_before):
+    """Newest ICBC code that arrived in the mailbox after not_before.
+    Works for auto-forwarded mail: matches on ICBC anywhere in the message,
+    and judges freshness by when Gmail received it (INTERNALDATE)."""
     m = imaplib.IMAP4_SSL("imap.gmail.com")
     try:
         m.login(GMAIL, GPASS)
-        m.select("inbox")
-        st, ids = m.search(None, '(FROM "roadtests-donotreply@icbc.com")')
-        if st != "OK" or not ids[0].split():
-            return None
-        st, data = m.fetch(ids[0].split()[-1], "(RFC822)")
-        msg = email.message_from_bytes(data[0][1])
-        sent = email.utils.parsedate_to_datetime(msg.get("Date", ""))
-        if sent and sent.timestamp() < not_before - 30:
-            return None  # old email from an earlier attempt
-        for part in msg.walk():
-            if part.get_content_type() in ("text/html", "text/plain"):
-                txt = part.get_payload(decode=True).decode(errors="replace")
-                mm = re.search(r"<h2[^>]*>(\d{6})</h2>", txt) or re.search(r"\b(\d{6})\b", txt)
-                if mm:
-                    return mm.group(1)
+        for box in ('"[Gmail]/All Mail"', "INBOX", '"[Gmail]/Spam"'):
+            if m.select(box, readonly=True)[0] != "OK":
+                continue
+            since = time.strftime("%d-%b-%Y", time.gmtime(not_before - 86400))
+            st, ids = m.search(None, f'(SINCE {since} OR FROM "icbc.com" TEXT "icbc")')
+            if st != "OK":
+                continue
+            for mid in reversed(ids[0].split()[-15:]):
+                st, data = m.fetch(mid, "(INTERNALDATE RFC822)")
+                if st != "OK" or not data or not isinstance(data[0], tuple):
+                    continue
+                arrived = imaplib.Internaldate2tuple(data[0][0])
+                if arrived and time.mktime(arrived) < not_before - 60:
+                    continue
+                code = _extract_code(email.message_from_bytes(data[0][1]))
+                if code:
+                    return code
     finally:
         try:
             m.logout()
@@ -186,7 +206,7 @@ def book(a, where):
         log(f"sendOTP failed: HTTP {s} {str(b)[:200]}")
         return False
     code = None
-    for _ in range(18):  # up to 3 min
+    for _ in range(36):  # up to 6 min (forwarding adds delay)
         time.sleep(10)
         try:
             code = read_otp(asked)
@@ -233,10 +253,11 @@ def one_round(locs, alerted, send_summary):
     new.sort(key=lambda x: (x[0]["appointmentDt"]["date"], x[0].get("startTm", "")))
     lines = "\n".join(f'{a["appointmentDt"]["date"]} {a.get("startTm","")} - {n}' for a, n in new[:8])
     if AUTO and GMAIL and GPASS:
+        push("ICBC road test opening!", lines + "\nAuto-booking now. Wait for a BOOKED or FAILED text before booking it yourself.")
         for a, n in new[:3]:
             if book(a, n):
                 return True
-        push("ICBC opening (auto-book failed)", lines + "\nBook it manually now.")
+        push("ICBC auto-book FAILED", "Book it manually now:\n" + lines)
     else:
         push("ICBC road test opening!", lines + "\nTap to open ICBC booking.")
     return False
