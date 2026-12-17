@@ -266,6 +266,52 @@ def one_round(locs, alerted, send_summary):
     return False
 
 
+def gmail_check():
+    """Read-only test: sign in to the alerts Gmail and look for forwarded ICBC mail.
+    Touches nothing at ICBC. Never prints a code."""
+    if not (GMAIL and GPASS):
+        push("Gmail check FAILED", "GMAIL_ADDRESS or GMAIL_APP_PASSWORD secret is missing.", "high")
+        sys.exit(1)
+    try:
+        m = imaplib.IMAP4_SSL("imap.gmail.com")
+        m.login(GMAIL, GPASS)
+    except Exception as e:
+        log(f"Gmail sign-in failed: {e}")
+        push("Gmail check FAILED", "Couldn't sign in to the alerts Gmail. Check the app password "
+             "in GMAIL_APP_PASSWORD (16 letters, no spaces) and that IMAP is on.", "high")
+        sys.exit(1)
+    log("Gmail sign-in OK")
+    found, newest, has_code = 0, None, False
+    try:
+        if m.select('"[Gmail]/All Mail"', readonly=True)[0] == "OK":
+            since = time.strftime("%d-%b-%Y", time.gmtime(time.time() - 30 * 86400))
+            st, ids = m.search(None, f'(SINCE {since} OR FROM "icbc.com" TEXT "icbc")')
+            mids = ids[0].split() if st == "OK" else []
+            found = len(mids)
+            for mid in reversed(mids[-5:]):
+                st, data = m.fetch(mid, "(INTERNALDATE RFC822)")
+                if st != "OK" or not data or not isinstance(data[0], tuple):
+                    continue
+                arrived = imaplib.Internaldate2tuple(data[0][0])
+                if arrived and newest is None:
+                    newest = time.strftime("%b %d %H:%M UTC", time.gmtime(time.mktime(arrived)))
+                if _extract_code(email.message_from_bytes(data[0][1])):
+                    has_code = True
+                    break
+    finally:
+        try:
+            m.logout()
+        except Exception:
+            pass
+    log(f"ICBC emails in last 30 days: {found}; newest arrived {newest}; code readable: {has_code}")
+    if found:
+        detail = f"{found} ICBC email(s) found, newest {newest}. " + (
+            "A 6-digit code in it is readable." if has_code else "No 6-digit code in the newest ones.")
+    else:
+        detail = "No ICBC emails there yet, which is expected until ICBC sends one."
+    push("Gmail check passed", "The watcher can sign in to the alerts Gmail. " + detail, "default")
+
+
 def main():
     if not (LAST and LIC and KEY):
         sys.exit("Missing ICBC_LAST_NAME / ICBC_LICENCE / ICBC_KEYWORD secrets.")
@@ -334,4 +380,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    gmail_check() if (E.get("MODE") or "") == "gmail_check" else main()

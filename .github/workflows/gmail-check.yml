@@ -1,0 +1,24 @@
+name: Gmail check
+# Read-only test of the auto-book email path: signs in to the alerts Gmail and
+# looks for forwarded ICBC mail. Does not touch ICBC or the running watcher.
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  gmail-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the alerts Gmail
+        env:
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          GMAIL_ADDRESS: ${{ secrets.GMAIL_ADDRESS }}
+          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+          TWILIO_ACCOUNT_SID: ${{ secrets.TWILIO_ACCOUNT_SID }}
+          TWILIO_AUTH_TOKEN: ${{ secrets.TWILIO_AUTH_TOKEN }}
+          TWILIO_FROM: ${{ secrets.TWILIO_FROM }}
+          ALERT_PHONE: ${{ secrets.ALERT_PHONE }}
+          MODE: gmail_check
+        run: python3 icbc_cloud.py
