@@ -14,6 +14,7 @@ Settings come from GitHub repository secrets / variables (never from code):
   GMAIL_ADDRESS, GMAIL_APP_PASSWORD   (secrets, only for AUTO_BOOK: reads ICBC's
                     emailed 6-digit code; must be the email on your ICBC profile)
 """
+import base64, urllib.parse
 import datetime as dt, email, email.utils, imaplib, json, os, re, sys, time
 import urllib.error, urllib.request
 
@@ -30,6 +31,8 @@ EXAM = f'{(E.get("EXAM_CLASS") or "5").strip()}-R-1'
 TARGETS = {d.strip() for d in (E.get("TARGET_DATES") or "2026-12-29,2026-12-30").split(",") if d.strip()}
 AUTO = (E.get("AUTO_BOOK") or "").strip().lower() == "true"
 GMAIL, GPASS = E.get("GMAIL_ADDRESS", ""), E.get("GMAIL_APP_PASSWORD", "")
+TW_SID, TW_TOKEN = E.get("TWILIO_ACCOUNT_SID", ""), E.get("TWILIO_AUTH_TOKEN", "")
+TW_FROM, TW_TO = E.get("TWILIO_FROM", ""), E.get("ALERT_PHONE", "")
 
 token, drvr_id = None, None
 
@@ -55,7 +58,25 @@ def http(method, path, body, auth=True):
         return e.code, e.headers, e.read().decode(errors="replace")
 
 
+def sms(text):
+    if not (TW_SID and TW_TOKEN and TW_FROM and TW_TO):
+        return
+    req = urllib.request.Request(
+        f"https://api.twilio.com/2010-04-01/Accounts/{TW_SID}/Messages.json",
+        data=urllib.parse.urlencode({"From": TW_FROM, "To": TW_TO, "Body": text[:600]}).encode(),
+        method="POST")
+    req.add_header("Authorization", "Basic " + base64.b64encode(f"{TW_SID}:{TW_TOKEN}".encode()).decode())
+    try:
+        urllib.request.urlopen(req, timeout=20).read()
+        log("SMS sent")
+    except urllib.error.HTTPError as e:
+        log(f"SMS failed: HTTP {e.code} {e.read().decode(errors='replace')[:200]}")
+    except Exception as e:
+        log(f"SMS failed: {e}")
+
+
 def push(title, msg, priority="urgent"):
+    sms(f"{title}\n{msg}\nBook: https://onlinebusiness.icbc.com/webdeas-ui/booking")
     if not NTFY:
         return
     req = urllib.request.Request(f"https://ntfy.sh/{NTFY}", data=msg.encode(), method="POST")
