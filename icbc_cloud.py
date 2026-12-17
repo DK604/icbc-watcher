@@ -58,9 +58,18 @@ def http(method, path, body, auth=True):
         return e.code, e.headers, e.read().decode(errors="replace")
 
 
+SMS_CAP = 5          # hard cap on texts per run (a run lasts ~5.5 h)
+sms_sent = 0
+
+
 def sms(text):
+    global sms_sent
     if not (TW_SID and TW_TOKEN and TW_FROM and TW_TO):
         return
+    if sms_sent >= SMS_CAP:
+        log("SMS cap reached for this run; push only")
+        return
+    sms_sent += 1
     req = urllib.request.Request(
         f"https://api.twilio.com/2010-04-01/Accounts/{TW_SID}/Messages.json",
         data=urllib.parse.urlencode({"From": TW_FROM, "To": TW_TO, "Body": text[:600]}).encode(),
@@ -75,30 +84,7 @@ def sms(text):
         log(f"SMS failed: {e}")
 
 
-def voice_call(spoken):
-    if not (TW_SID and TW_TOKEN and TW_FROM and TW_TO):
-        return
-    from xml.sax.saxutils import escape
-    say = escape(spoken)
-    twiml = (f'<Response><Say voice="alice">{say}</Say><Pause length="1"/>'
-             f'<Say voice="alice">Again. {say}</Say></Response>')
-    req = urllib.request.Request(
-        f"https://api.twilio.com/2010-04-01/Accounts/{TW_SID}/Calls.json",
-        data=urllib.parse.urlencode({"From": TW_FROM, "To": TW_TO, "Twiml": twiml}).encode(),
-        method="POST")
-    req.add_header("Authorization", "Basic " + base64.b64encode(f"{TW_SID}:{TW_TOKEN}".encode()).decode())
-    try:
-        urllib.request.urlopen(req, timeout=20).read()
-        log("Call placed")
-    except urllib.error.HTTPError as e:
-        log(f"Call failed: HTTP {e.code} {e.read().decode(errors='replace')[:200]}")
-    except Exception as e:
-        log(f"Call failed: {e}")
-
-
-def push(title, msg, priority="urgent", text=True, call=False):
-    if call:
-        voice_call(f"{title}. {msg}".replace("\n", ". "))
+def push(title, msg, priority="urgent", text=True):
     if text:
         sms(f"{title}\n{msg}\nBook: https://onlinebusiness.icbc.com/webdeas-ui/booking")
     if not NTFY:
@@ -237,7 +223,7 @@ def one_round(locs, alerted, send_summary):
         found += [(a, name) for a in hits]
         time.sleep(1.5)
     if send_summary:
-        push("ICBC watcher is working", "\n".join(summary), "urgent", call=True)
+        push("ICBC watcher is working", "\n".join(summary), "urgent")
     new = [(a, n) for a, n in found
            if (a.get("posId"), a["appointmentDt"]["date"], a.get("startTm")) not in alerted]
     if not new:
@@ -250,9 +236,9 @@ def one_round(locs, alerted, send_summary):
         for a, n in new[:3]:
             if book(a, n):
                 return True
-        push("ICBC opening (auto-book failed)", lines + "\nBook it manually now.", call=True)
+        push("ICBC opening (auto-book failed)", lines + "\nBook it manually now.")
     else:
-        push("ICBC road test opening!", lines + "\nTap to open ICBC booking.", call=True)
+        push("ICBC road test opening!", lines + "\nTap to open ICBC booking.")
     return False
 
 
@@ -263,9 +249,16 @@ def main():
         log("Target dates have passed; nothing to do.")
         open("STOP", "w").write("dates passed")
         return
-    if not login():
-        push("ICBC watcher: login failed", "Check the ICBC secrets in GitHub.", "high")
-        sys.exit(1)
+    ok = False
+    for attempt in range(3):
+        if login():
+            ok = True
+            break
+        time.sleep(120)
+    if not ok:
+        push("ICBC watcher STOPPED: login failed", "3 logins in a row failed. Check the ICBC secrets, then re-enable the workflow.", "high")
+        open("STOP", "w").write("login failed")
+        return
     logged_in_at = time.time()
     locs = locations()
     if not locs:

@@ -43,5 +43,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if [ -f STOP ]; then echo "Stopping: $(cat STOP)"; exit 0; fi
+          if [ -f STOP ]; then
+            echo "Stopping: $(cat STOP)"
+            gh workflow disable watch.yml --repo "$GITHUB_REPOSITORY"
+            exit 0
+          fi
           gh workflow run watch.yml --repo "$GITHUB_REPOSITORY" --ref main -f test_alert=false
