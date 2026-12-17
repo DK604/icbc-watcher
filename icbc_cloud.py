@@ -245,7 +245,8 @@ def one_round(locs, alerted, send_summary):
 def main():
     if not (LAST and LIC and KEY):
         sys.exit("Missing ICBC_LAST_NAME / ICBC_LICENCE / ICBC_KEYWORD secrets.")
-    if dt.date.today().isoformat() >= max(TARGETS):
+    from zoneinfo import ZoneInfo as _Z
+    if dt.datetime.now(_Z("America/Vancouver")).date().isoformat() >= max(TARGETS):
         log("Target dates have passed; nothing to do.")
         open("STOP", "w").write("dates passed")
         return
